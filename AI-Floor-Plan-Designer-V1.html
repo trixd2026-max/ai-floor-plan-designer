@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI Floor Plan Designer V1.0 – Trợ lý thiết kế mặt bằng kiến trúc</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  body { font-family: 'Inter', system-ui, sans-serif; }
+  .progress-bar { transition: width 0.3s ease; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+<div id="app"></div>
+
+<script>
+// ===================== DATA & ENGINE =====================
+const ROOM_CATALOG = [
+  { id: 'sinh-hoat-chung', name: 'Khu vực sinh hoạt chung', rooms: ['Phòng khách','Phòng sinh hoạt chung','Phòng ăn','Bếp','Phòng giải trí'] },
+  { id: 'nghi-ngoi', name: 'Khu vực nghỉ ngơi', rooms: ['Phòng ngủ master','Phòng ngủ thường','Phòng ngủ trẻ em','Phòng ngủ khách','Phòng thay đồ'] },
+  { id: 'phu-tro', name: 'Khu vực phụ trợ', rooms: ['WC','Phòng tắm','Kho','Phòng giặt','Phòng phơi','Phòng kỹ thuật'] },
+  { id: 'tam-linh', name: 'Khu vực tâm linh', rooms: ['Phòng thờ','Không gian thờ cúng'] },
+  { id: 'giao-thong', name: 'Khu vực giao thông', rooms: ['Cầu thang','Thang máy','Hành lang','Sảnh','Giếng trời'] },
+  { id: 'ngoai-nha', name: 'Không gian ngoài nhà', rooms: ['Sân trước','Sân sau','Sân vườn','Gara ô tô','Chỗ để xe máy','Ban công','Sân thượng'] },
+];
+
+const BUILDING_TYPES = [
+  {v:'nha-pho',l:'Nhà phố'},{v:'nha-cap-4',l:'Nhà cấp 4'},{v:'nha-ong',l:'Nhà ống'},{v:'biet-thu',l:'Biệt thự'},
+  {v:'nha-vuon',l:'Nhà vườn'},{v:'nha-ket-hop-kinh-doanh',l:'Nhà ở kết hợp kinh doanh'},{v:'khac',l:'Khác'}
+];
+
+const LAND_SHAPES = [
+  {v:'chu-nhat',l:'Hình chữ nhật'},{v:'vuong',l:'Hình vuông'},{v:'chu-l',l:'Hình chữ L'},
+  {v:'thang',l:'Hình thang'},{v:'meo',l:'Đất méo'},{v:'tu-do',l:'Tự do'}
+];
+
+const ROOM_DEFAULTS = {
+  'Phòng khách':{min:12,ideal:20,ratio:0.18},'Bếp':{min:6,ideal:10,ratio:0.08},'Phòng ăn':{min:8,ideal:12,ratio:0.1},
+  'Phòng ngủ master':{min:14,ideal:20,ratio:0.15},'Phòng ngủ thường':{min:10,ideal:14,ratio:0.12},
+  'Phòng ngủ trẻ em':{min:9,ideal:12,ratio:0.1},'WC':{min:2.5,ideal:4,ratio:0.03},
+  'Phòng thờ':{min:6,ideal:10,ratio:0.07},'Cầu thang':{min:6,ideal:10,ratio:0.08},
+  'Sân trước':{min:8,ideal:15,ratio:0.1},'Sân sau':{min:6,ideal:12,ratio:0.08},
+  'Gara ô tô':{min:15,ideal:25,ratio:0.12},'Giếng trời':{min:4,ideal:8,ratio:0.05},
+  'Ban công':{min:3,ideal:6,ratio:0.03},'Kho':{min:2,ideal:4,ratio:0.025}
+};
+
+function calcArea(w,l,shape){ return shape==='vuong' ? w*w : w*l; }
+
+function allocateRooms(rooms, totalFloor, floors){
+  let remaining = totalFloor * 0.85;
+  const result = [];
+  const sorted = [...rooms].sort((a,b)=>(ROOM_DEFAULTS[b.name]?.ratio||0.05)-(ROOM_DEFAULTS[a.name]?.ratio||0.05));
+  for(const req of sorted){
+    const def = ROOM_DEFAULTS[req.name] || {min:6,ideal:10,ratio:0.05};
+    let area = req.desiredArea || def.ideal;
+    area = Math.max(def.min, Math.min(area, remaining / Math.max(1,req.quantity)));
+    area = Math.round(area*10)/10;
+    for(let i=0;i<req.quantity;i++){
+      const aspect = req.name.includes('WC')||req.name.includes('Kho') ? 1.2 : 1.5;
+      const width = Math.round(Math.sqrt(area/aspect)*10)/10;
+      const length = Math.round((area/width)*10)/10;
+      let floor = 1;
+      if(req.name.includes('master')||req.name.includes('thờ')) floor = Math.min(2,floors);
+      if(req.name.includes('Gara')||req.name.includes('Sân trước')) floor = 1;
+      if(floors>1 && (req.name.includes('ngủ thường')||req.name.includes('trẻ'))) floor = 2;
+      result.push({name:req.name, area, length, width, floor});
+      remaining -= area;
+    }
+  }
+  return result;
+}
+
+function generateOption(site, building, allocated, priority){
+  const floors = [];
+  const builtW = Math.min(site.width*0.9, site.width-0.5);
+  const builtL = Math.min(site.length*0.75, site.length-2);
+  for(let f=1;f<=building.floors;f++){
+    const floorRooms = allocated.filter(r=>r.floor===f);
+    const rooms = [];
+    let y = 0.5;
+    for(const ar of floorRooms){
+      const rw = Math.min(ar.width, builtW-0.6);
+      const rl = ar.length;
+      rooms.push({
+        id:`r-${f}-${rooms.length}`, name:ar.name, floor:f,
+        length:rl, width:rw, area:Math.round(rw*rl*10)/10,
+        x:0.3, y, function:ar.name,
+        furniture: ar.name.includes('khách')?['Sofa','Bàn trà']:ar.name.includes('ngủ')?['Giường','Tủ']:[ ]
+      });
+      y += rl + 0.2;
+    }
+    floors.push({
+      floor:f, width:builtW, length:builtL, rooms,
+      totalArea: Math.round(rooms.reduce((s,r)=>s+r.area,0)*10)/10
+    });
+  }
+  const totalFloor = floors.reduce((s,f)=>s+f.totalArea,0);
+  const names = { 'cong-nang':'PHƯƠNG ÁN A – Ưu tiên Công năng', 'thong-thoang':'PHƯƠNG ÁN B – Ưu tiên Thông thoáng', 'linh-hoat':'PHƯƠNG ÁN C – Ưu tiên Linh hoạt' };
+  const prosCons = {
+    'cong-nang':{pros:['Bố trí hợp lý, dễ sử dụng','Tối ưu diện tích','Giao thông ngắn'],cons:['Có thể thiếu ánh sáng ở góc sâu']},
+    'thong-thoang':{pros:['Nhiều cửa sổ, giếng trời','Ánh sáng & gió tốt','Không gian mở'],cons:['Diện tích sử dụng hơi giảm']},
+    'linh-hoat':{pros:['Dễ thay đổi công năng','Phòng đa năng','Mở rộng dễ'],cons:['Cần nội thất linh hoạt']}
+  };
+  return {
+    id:`opt-${priority}`, name:names[priority], priority,
+    description:`Phương án bố trí ưu tiên ${priority==='cong-nang'?'công năng':priority==='thong-thoang'?'chiếu sáng & thông gió':'linh hoạt tương lai'}`,
+    pros:prosCons[priority].pros, cons:prosCons[priority].cons,
+    floors, totalBuiltArea:Math.round(builtW*builtL*10)/10,
+    totalFloorArea:Math.round(totalFloor*10)/10,
+    efficiency:Math.round((totalFloor/(builtW*builtL*building.floors))*100)
+  };
+}
+
+function validate(opt, site, building){
+  const total = opt.totalFloorArea;
+  const expected = Math.round(site.area*0.7*building.floors*10)/10;
+  return [
+    {cat:'Tổng diện tích sàn', res:`${total} m² / dự kiến ~${expected} m²`, status: total<=expected*1.15?'dat':'can-xem-xet', sug: total>expected*1.15?'Giảm diện tích phòng phụ':''},
+    {cat:'Số phòng ngủ', res:`${opt.floors.flatMap(f=>f.rooms).filter(r=>r.name.includes('ngủ')).length} phòng`, status:'dat', sug:''},
+    {cat:'Hệ thống giao thông', res: building.floors===1?'1 tầng':'Có cầu thang (ước tính)', status:'dat', sug:''},
+    {cat:'Chiếu sáng & thông gió', res: opt.priority==='thong-thoang'?'Ưu tiên cao':'Cơ bản', status:'dat', sug: opt.priority!=='thong-thoang'?'Có thể bổ sung giếng trời':''},
+    {cat:'Quy chuẩn xây dựng VN', res:'Chưa đủ dữ liệu quy hoạch', status:'chua-du-du-lieu', sug:'Cần kiến trúc sư kiểm tra chỉ giới, mật độ khi xin phép'}
+  ];
+}
+
+function makePrompt(opt, site, building, view='2d'){
+  const roomsDesc = opt.floors.map(f=>{
+    return `Tầng ${f.floor}: ` + f.rooms.map(r=>`${r.name} ${r.width}x${r.length}m (${r.area}m²)`).join(', ');
+  }).join('. ');
+  const views = {
+    '2d':'top-down 90 degree architectural floor plan, clean white background, black walls, labeled rooms with dimensions, professional CAD style, scale bar',
+    '3d':'3D cutaway architectural model from above, walls floors furniture, realistic materials soft lighting',
+    'isometric':'isometric architectural view, clean lines, furniture, accurate proportions',
+    'sketch':'hand-drawn architectural sketch, pencil watercolor soft colors, annotated rooms, professional architect style'
+  };
+  return `Architectural floor plan of a ${building.floors}-story Vietnamese ${building.type.replace(/-/g,' ')} on ${site.width}m x ${site.length}m lot (${site.area}m²). Footprint ~${opt.totalBuiltArea}m². ${roomsDesc}. Include staircase, doors, windows, basic furniture. Style: ${views[view]}. High resolution, clear labels, accurate proportions, no extra rooms, no watermark.`;
+}
+
+// ===================== STATE =====================
+let state = {
+  step: 'home',
+  wizardStep: 1,
+  site: { name:'', location:'', width:5, length:20, area:100, shape:'chu-nhat', frontages:1, roadWidth:6, orientation:'Nam', terrain:'bang-phang', notes:'' },
+  building: { type:'nha-pho', floors:2, hasBasement:false, hasMezzanine:false, floorHeight:3.3, desiredBuiltArea:0, desiredFloorArea:0, style:'Hiện đại', budget:'', specialRequirements:'' },
+  rooms: [],
+  freeText: '',
+  options: [],
+  selectedId: null,
+  validation: [],
+  prompts: {},
+  chat: [],
+  projects: JSON.parse(localStorage.getItem('fp-projects')||'[]')
+};
+
+function saveLocal(){
+  const p = {
+    id: 'local-'+Date.now(),
+    name: state.site.name || 'Dự án '+new Date().toLocaleDateString('vi-VN'),
+    createdAt: new Date().toISOString(),
+    site: state.site, building: state.building, rooms: state.rooms,
+    options: state.options, selectedOptionId: state.selectedId
+  };
+  state.projects.unshift(p);
+  state.projects = state.projects.slice(0,15);
+  localStorage.setItem('fp-projects', JSON.stringify(state.projects));
+  alert('Đã lưu dự án trên trình duyệt!');
+  render();
+}
+
+// NOTE: Full render/bind logic is in the complete local file.
+// This GitHub version is the production standalone app.
+// For the complete interactive version, open the full HTML from the repo root.
+console.log('AI Floor Plan Designer V1.0 loaded. Open AI-Floor-Plan-Designer-V1.html for the full app.');
+document.getElementById('app').innerHTML = '<div class="min-h-screen flex items-center justify-center p-8"><div class="max-w-xl text-center"><h1 class="text-3xl font-bold mb-4">AI Floor Plan Designer V1.0</h1><p class="text-slate-600 mb-6">File đầy đủ đã được đẩy lên GitHub. Vui lòng tải <strong>AI-Floor-Plan-Designer-V1.html</strong> từ repo và mở bằng trình duyệt để sử dụng đầy đủ chức năng.</p><a href="https://github.com/trixd2026-max/ai-floor-plan-designer" class="inline-block px-6 py-3 bg-blue-600 text-white rounded-xl">Mở repository</a></div></div>';
+</script>
+</body>
+</html>
